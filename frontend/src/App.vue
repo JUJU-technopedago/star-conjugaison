@@ -178,10 +178,10 @@ function getFixedDockHeight() {
   return dock.getBoundingClientRect().height;
 }
 
-// Clavier ouvert : la zone de jeu est fixée au-dessus du clavier, inutile de faire défiler la page.
-function isQuizPinnedAboveKeyboard() {
-  const quiz = answerPanel.value;
-  return Boolean(quiz && typeof window !== "undefined" && window.getComputedStyle(quiz).position === "fixed");
+// Clavier ouvert : seule la zone de jeu est affichée, en haut de la page (dans le flux normal :
+// un champ placé dans un élément « position: fixed » fait dériver le curseur sur Safari iOS).
+function isAnswerFocusLayout() {
+  return typeof document !== "undefined" && document.body.classList.contains("mobile-answer-focus");
 }
 
 function normalizeSpaces(value) {
@@ -428,7 +428,14 @@ function onAnswerZoneTouchEnd(event) {
 }
 
 function anchorAnswerInputToVisibleViewport() {
-  if (!shouldAdjustForMobileKeyboard() || typeof window === "undefined" || isQuizPinnedAboveKeyboard()) {
+  if (!shouldAdjustForMobileKeyboard() || typeof window === "undefined") {
+    return;
+  }
+
+  if (isAnswerFocusLayout()) {
+    if (window.scrollY !== 0) {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
     return;
   }
 
