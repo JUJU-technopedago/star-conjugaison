@@ -1,5 +1,5 @@
 // Auto-generated from base_verbes.xlsx
-// Generated at 2026-12-14T16:51:20.562Z. Do not edit manually.
+// Generated at 2026-12-14T17:01:22.051Z. Do not edit manually.
 
 import { LEVEL_GROUP_ALLOWED_VERBS, LEVEL_ALLOWED_VERBS } from './verbBase.generated.js';
 

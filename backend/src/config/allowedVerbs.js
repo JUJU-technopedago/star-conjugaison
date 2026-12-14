@@ -1,5 +1,5 @@
 // Auto-generated from base_verbes.xlsx
-// Generated at 2026-12-14T16:51:20.584Z. Do not edit manually.
+// Generated at 2026-12-14T17:01:22.074Z. Do not edit manually.
 
 import { GLOBAL_ALLOWED_VERBS as GENERATED_GLOBAL_ALLOWED_VERBS } from './verbBase.generated.js';
 

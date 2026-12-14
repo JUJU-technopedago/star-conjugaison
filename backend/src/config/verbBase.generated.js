@@ -1,5 +1,5 @@
 // Auto-generated from base_verbes.xlsx (652 rows)
-// Generated at 2026-12-14T16:51:20.579Z. Do not edit manually.
+// Generated at 2026-12-14T17:01:22.068Z. Do not edit manually.
 
 export const VERB_BASE = [
   {
@@ -11068,7 +11068,7 @@ export const VERB_BASE = [
   },
   {
     "infinitif": "remplir",
-    "niveau": "A2",
+    "niveau": "A1",
     "groupe": 2,
     "pronominal": false,
     "participePasse": "rempli",
@@ -11596,7 +11596,7 @@ export const VERB_BASE = [
   },
   {
     "infinitif": "réussir",
-    "niveau": "A2",
+    "niveau": "A1",
     "groupe": 2,
     "pronominal": false,
     "participePasse": "réussi",
@@ -15720,10 +15720,12 @@ export const LEVEL_ALLOWED_VERBS = {
     "prêter",
     "recommencer",
     "regarder",
+    "remplir",
     "rentrer",
     "répéter",
     "répondre",
     "rester",
+    "réussir",
     "revenir",
     "s'appeler",
     "s'habiller",
@@ -15848,14 +15850,12 @@ export const LEVEL_ALLOWED_VERBS = {
     "remercier",
     "remonter",
     "remplacer",
-    "remplir",
     "rencontrer",
     "rendre",
     "réparer",
     "repartir",
     "réserver",
     "retourner",
-    "réussir",
     "rêver",
     "rire",
     "s'amuser",
@@ -16386,7 +16386,9 @@ export const LEVEL_GROUP_ALLOWED_VERBS = {
     ],
     "group2": [
       "choisir",
-      "finir"
+      "finir",
+      "remplir",
+      "réussir"
     ],
     "group3": [
       "aller",
@@ -16544,8 +16546,6 @@ export const LEVEL_GROUP_ALLOWED_VERBS = {
       "grossir",
       "maigrir",
       "ralentir",
-      "remplir",
-      "réussir",
       "vieillir"
     ],
     "group3": [
