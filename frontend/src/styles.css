@@ -599,7 +599,18 @@ button:disabled {
 }
 
 .answer-input {
+  display: block;
+  box-sizing: border-box;
   width: 100%;
+  min-height: 44px;
+  padding: 10px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.35;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
   color: #0f172a;
   background: #ffffff;
   border: 2px solid #93c5fd;
@@ -1612,5 +1623,15 @@ button:disabled {
 
   .kb-tiny.mobile-answer-focus .answer-actions {
     grid-column: 3;
+  }
+}
+
+/* Saisie en cours sur appareil tactile : la page derrière le panneau ne défile pas,
+   ce qui évite que Safari décale le curseur du champ. */
+@media (max-width: 640px), (pointer: coarse) {
+  html:has(body.mobile-answer-focus),
+  body.mobile-answer-focus {
+    overflow: hidden;
+    overscroll-behavior: none;
   }
 }

@@ -137,12 +137,37 @@ function keepAnswerFocus(event) {
   }
 }
 
-// Après un changement de contenu (correction, nouvelle question), garder le champ au-dessus de la barre.
+// Un collage ou une dictée ne doit pas introduire de retour à la ligne dans la réponse.
+function stripLineBreaks() {
+  if (/[\r\n]/.test(answer.value)) {
+    answer.value = answer.value.replace(/[\r\n]+/g, " ");
+  }
+}
+
+// Après un changement de contenu (correction, nouvelle question) : garder le champ visible et
+// replacer le curseur, car Safari iOS le laisse parfois dessiné à son ancienne position.
 function reanchorAfterRender() {
   if (!isMobileFocusActive) {
     return;
   }
-  nextTick(() => anchorAnswerInputToVisibleViewport());
+  nextTick(() => {
+    anchorAnswerInputToVisibleViewport();
+    refreshAnswerCaret();
+  });
+}
+
+function refreshAnswerCaret() {
+  if (typeof window === "undefined") {
+    return;
+  }
+  window.requestAnimationFrame(() => {
+    const inputElement = answerInput.value;
+    if (!inputElement || document.activeElement !== inputElement) {
+      return;
+    }
+    const position = inputElement.value.length;
+    inputElement.setSelectionRange(position, position);
+  });
 }
 
 function getFixedDockHeight() {
@@ -504,6 +529,7 @@ function onViewportResize() {
   updateMobileKeyboardOffset();
   if (isMobileFocusActive) {
     anchorAnswerInputToVisibleViewport();
+    refreshAnswerCaret();
   }
 }
 
@@ -1202,13 +1228,15 @@ onUnmounted(() => {
         <div class="answer-panel" ref="answerCardPanel" @touchend="onAnswerZoneTouchEnd" @click="onAnswerZoneTap">
           <div class="answer-row" :class="{ 'answer-row--with-person': answerPersonPrompt }">
             <span class="answer-person-prefix" :class="{ 'is-hidden': !answerPersonPrompt }">{{ answerPersonPrompt }}</span>
-            <input
+            <!-- Zone de texte d'une ligne : Safari n'y propose ni mot de passe, ni carte, ni adresse. -->
+            <textarea
               id="answer-input"
               class="answer-input"
               ref="answerInput"
               v-model="answer"
               name="reponse"
-              type="text"
+              rows="1"
+              wrap="off"
               :placeholder="answerPlaceholder"
               aria-label="Ta réponse"
               autocomplete="off"
@@ -1224,7 +1252,8 @@ onUnmounted(() => {
               @blur="onAnswerBlur"
               @keydown.enter.prevent="onEnterInAnswerField"
               @keyup.enter.prevent.stop
-            />
+              @input="stripLineBreaks"
+            ></textarea>
           </div>
 
           <div class="answer-dock" ref="answerDock" @pointerdown="keepAnswerFocus">
