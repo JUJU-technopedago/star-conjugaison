@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { createQuestion, checkAnswer, computeProgression, getLevelRules, getGameModes } from "./services/quizEngine";
 import { VERB_GROUP_CHOICES } from "./config/verbGroups";
 import { playFinalWhistle, playTickSound, primeAudio } from "./services/timerAudio";
@@ -19,6 +19,7 @@ const errorMessage = ref("");
 const answerInput = ref(null);
 const answerPanel = ref(null);
 const answerCardPanel = ref(null);
+const answerDock = ref(null);
 const quizPromptCard = ref(null);
 const specialCharacters = ["é", "è", "ê", "â", "î", "ô", "û"];
 const timeLeft = ref(null);
@@ -72,6 +73,11 @@ const journeyCells = computed(() => journey.value.gameStates.map((game) => ({
 
 const journeyBoardSize = computed(() => getJourneyBoardSize());
 
+const mobileProgressLabel = computed(() => {
+  const attempts = Math.min(currentGameState.value?.attempts ?? 0, VERBS_PER_GAME);
+  return `Partie ${currentGameNumber.value}/${TOTAL_GAMES} · ${attempts}/${VERBS_PER_GAME}`;
+});
+
 const answerPlaceholder = computed(() => {
   if (currentMode.value === "trouver_le_temps") {
     return "Ex : Présent, Imparfait, Passé composé...";
@@ -92,7 +98,7 @@ const feedbackToast = computed(() => {
   const detailParts = [];
 
   if (feedback.value.correct) {
-    detailParts.push("Continue avec Entrée ou le bouton Suivant.");
+    detailParts.push(isCoarsePointer() ? "Touche « Suivant » pour continuer." : "Continue avec Entrée ou le bouton Suivant.");
   } else if (feedback.value.expected) {
     detailParts.push(`Correction : ${feedback.value.expected}`);
   }
@@ -115,6 +121,43 @@ const feedbackToast = computed(() => {
     detail: detailParts.join(" ")
   };
 });
+
+function isCoarsePointer() {
+  return typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+}
+
+// Barre d'action mobile : toucher un accent ou un bouton ne doit pas fermer le clavier.
+function keepAnswerFocus(event) {
+  if (!isMobileFocusActive) {
+    return;
+  }
+
+  if (event?.target instanceof HTMLElement && event.target.closest("button")) {
+    event.preventDefault();
+  }
+}
+
+// Après un changement de contenu (correction, nouvelle question), garder le champ au-dessus de la barre.
+function reanchorAfterRender() {
+  if (!isMobileFocusActive) {
+    return;
+  }
+  nextTick(() => anchorAnswerInputToVisibleViewport());
+}
+
+function getFixedDockHeight() {
+  const dock = answerDock.value;
+  if (!dock || typeof window === "undefined" || window.getComputedStyle(dock).position !== "fixed") {
+    return 0;
+  }
+  return dock.getBoundingClientRect().height;
+}
+
+// Clavier ouvert : la zone de jeu est fixée au-dessus du clavier, inutile de faire défiler la page.
+function isQuizPinnedAboveKeyboard() {
+  const quiz = answerPanel.value;
+  return Boolean(quiz && typeof window !== "undefined" && window.getComputedStyle(quiz).position === "fixed");
+}
 
 function normalizeSpaces(value) {
   return String(value ?? "").trim().replace(/\s+/g, " ");
@@ -360,7 +403,7 @@ function onAnswerZoneTouchEnd(event) {
 }
 
 function anchorAnswerInputToVisibleViewport() {
-  if (!shouldAdjustForMobileKeyboard() || typeof window === "undefined") {
+  if (!shouldAdjustForMobileKeyboard() || typeof window === "undefined" || isQuizPinnedAboveKeyboard()) {
     return;
   }
 
@@ -374,7 +417,7 @@ function anchorAnswerInputToVisibleViewport() {
   const viewportHeight = viewport?.height ?? window.innerHeight;
   const viewportBottom = viewportTop + viewportHeight;
   const topGuard = 10;
-  const bottomGuard = 14;
+  const bottomGuard = 14 + getFixedDockHeight();
 
   const rect = inputElement.getBoundingClientRect();
   let targetScrollY = null;
@@ -479,8 +522,10 @@ function onViewportScroll() {
   const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
   const rect = inputElement.getBoundingClientRect();
 
+  updateMobileKeyboardOffset();
+
   // Re-anchor if the browser drifted the answer input outside the visible viewport.
-  if (rect.top < viewportTop + 6 || rect.bottom > viewportBottom - 10) {
+  if (rect.top < viewportTop + 6 || rect.bottom > viewportBottom - 10 - getFixedDockHeight()) {
     anchorAnswerInputToVisibleViewport();
   }
 }
@@ -601,15 +646,30 @@ function shouldAdjustForMobileKeyboard() {
     return false;
   }
 
-  return window.matchMedia("(max-width: 640px)").matches;
+  // Téléphones (portrait ou paysage) et tablettes : tout appareil tactile.
+  return window.matchMedia("(max-width: 640px), (pointer: coarse)").matches;
 }
 
-function setMobileKeyboardOffset(px) {
+const KEYBOARD_TIER_CLASSES = ["kb-short", "kb-tiny"];
+
+function setMobileKeyboardOffset(px, visibleHeight = null) {
   if (typeof document === "undefined") {
     return;
   }
 
-  document.documentElement.style.setProperty("--mobile-keyboard-offset", `${Math.max(0, px)}px`);
+  const root = document.documentElement;
+  root.style.setProperty("--mobile-keyboard-offset", `${Math.max(0, px)}px`);
+
+  if (visibleHeight === null) {
+    root.style.removeProperty("--mobile-visible-height");
+    document.body.classList.remove(...KEYBOARD_TIER_CLASSES);
+    return;
+  }
+
+  // Hauteur réellement visible au-dessus du clavier : la zone de jeu s'y adapte par paliers.
+  root.style.setProperty("--mobile-visible-height", `${Math.round(visibleHeight)}px`);
+  document.body.classList.toggle("kb-short", visibleHeight < 420);
+  document.body.classList.toggle("kb-tiny", visibleHeight < 260);
 }
 
 function updateMobileKeyboardOffset() {
@@ -620,12 +680,13 @@ function updateMobileKeyboardOffset() {
 
   const viewport = window.visualViewport;
   if (!viewport) {
-    setMobileKeyboardOffset(0);
+    setMobileKeyboardOffset(0, isMobileFocusActive ? window.innerHeight : null);
     return;
   }
 
-  const keyboardHeight = window.innerHeight - viewport.height;
-  setMobileKeyboardOffset(keyboardHeight);
+  // Distance entre le bas de la zone visible et le bas de la page (iOS : le clavier recouvre la page).
+  const keyboardHeight = window.innerHeight - viewport.height - viewport.offsetTop;
+  setMobileKeyboardOffset(keyboardHeight, isMobileFocusActive ? viewport.height : null);
 }
 
 async function goToNextQuestionOnAnyKey() {
@@ -849,6 +910,7 @@ async function loadQuestion() {
     errorMessage.value = error.message;
   } finally {
     loading.value = false;
+    reanchorAfterRender();
   }
 }
 
@@ -918,6 +980,7 @@ async function validateAnswer(forceSubmit = false) {
     errorMessage.value = error.message;
   } finally {
     loading.value = false;
+    reanchorAfterRender();
   }
 }
 
@@ -975,11 +1038,6 @@ onUnmounted(() => {
 
 <template>
   <main class="page">
-    <div class="autofill-guard" aria-hidden="true">
-      <input type="text" name="game-decoy" autocomplete="off" tabindex="-1" />
-      <input type="text" name="game-session-code" autocomplete="one-time-code" tabindex="-1" />
-    </div>
-
     <p class="app-credit">développé par Julien Martinez-Monniello - 2026</p>
     <aside class="journey-rail" aria-label="Parcours de 200 parties">
       <div class="journey-rail-header">
@@ -1019,13 +1077,16 @@ onUnmounted(() => {
 
     <div class="game-stage">
       <section class="card hero">
-        <p class="kicker">Les stars de la conjugaison</p>
+        <div class="hero-topline">
+          <p class="kicker">Les stars de la conjugaison</p>
+          <p class="mobile-progress">{{ mobileProgressLabel }}</p>
+        </div>
         <h1>Entraîne-toi et deviens imbattable !</h1>
         <p class="subtitle">Niveaux CECRL, correction instantanée et progression automatique.</p>
 
         <div class="controls">
           <label class="level-control">
-            Niveau
+            <span class="level-control-label">Niveau</span>
             <select v-model="currentLevel" @change="onLevelChange">
               <option v-for="level in levelList" :key="level" :value="level">{{ level }}</option>
             </select>
@@ -1048,7 +1109,7 @@ onUnmounted(() => {
               @click="toggleMobilePreferencePanel('verbGroups')"
             >
               <span>
-                <span class="tense-filter-title">Groupes de verbes</span>
+                <span class="tense-filter-title"><span class="label-long">Groupes de verbes</span><span class="label-short">Groupes</span></span>
               </span>
               <span class="tense-filter-chevron" aria-hidden="true">⌄</span>
             </button>
@@ -1078,7 +1139,7 @@ onUnmounted(() => {
               @click="toggleMobilePreferencePanel('tenses')"
             >
               <span>
-                <span class="tense-filter-title">Temps d'entraînement</span>
+                <span class="tense-filter-title"><span class="label-long">Temps d'entraînement</span><span class="label-short">Temps</span></span>
               </span>
               <span class="tense-filter-chevron" aria-hidden="true">⌄</span>
             </button>
@@ -1106,7 +1167,7 @@ onUnmounted(() => {
       </section>
 
       <section class="card quiz" v-if="currentQuestion" ref="answerPanel">
-        <div ref="quizPromptCard" class="quiz-main-card" :class="{ 'has-toast': feedbackToast }">
+        <div ref="quizPromptCard" class="quiz-main-card" :class="{ 'has-toast': feedbackToast, 'has-person-prefix': answerPersonPrompt }">
           <Transition name="feedback-toast">
             <div
               v-if="feedbackToast"
@@ -1122,7 +1183,12 @@ onUnmounted(() => {
           <p class="quiz-badge">Défi en cours</p>
           <h2>
             <span class="question-meta">
-              <span v-for="row in questionDisplayRows" :key="row.label" class="question-meta-row">
+              <span
+                v-for="row in questionDisplayRows"
+                :key="row.label"
+                class="question-meta-row"
+                :class="{ 'is-person': row.label === 'Personne' }"
+              >
                 <span class="question-meta-label">{{ row.label }} :</span>
                 <strong v-if="row.html" v-html="row.value"></strong>
                 <strong v-else>{{ row.value }}</strong>
@@ -1141,20 +1207,15 @@ onUnmounted(() => {
               class="answer-input"
               ref="answerInput"
               v-model="answer"
-              name="conjugation-answer"
+              name="reponse"
               type="text"
               :placeholder="answerPlaceholder"
               aria-label="Ta réponse"
-              autocomplete="one-time-code"
+              autocomplete="off"
               autocapitalize="none"
               autocorrect="off"
               spellcheck="false"
               inputmode="text"
-              aria-autocomplete="none"
-              data-form-type="other"
-              data-lpignore="true"
-              data-1p-ignore="true"
-              data-bwignore="true"
               data-gramm="false"
               data-gramm_editor="false"
               data-enable-grammarly="false"
@@ -1166,6 +1227,7 @@ onUnmounted(() => {
             />
           </div>
 
+          <div class="answer-dock" ref="answerDock" @pointerdown="keepAnswerFocus">
           <div class="special-keyboard">
             <span class="special-keyboard-label">Caractères :</span>
             <button
@@ -1179,8 +1241,8 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <div class="answer-actions">
-            <button type="button" @click="validateAnswer" :disabled="loading">Vérifier</button>
+          <div class="answer-actions" :class="{ 'has-feedback': feedback }">
+            <button type="button" @click="validateAnswer()" :disabled="loading">Vérifier</button>
             <button
               type="button"
               class="next-button"
@@ -1190,11 +1252,13 @@ onUnmounted(() => {
               Suivant
             </button>
           </div>
+          </div>
         </div>
 
         <p v-if="errorMessage" class="ko">{{ errorMessage }}</p>
       </section>
 
+      <p class="app-credit-footer">développé par Julien Martinez-Monniello - 2026</p>
     </div>
   </main>
 </template>
