@@ -1634,3 +1634,199 @@ button:disabled {
     overscroll-behavior: none;
   }
 }
+
+/* Emplacement de la notification (bonne / mauvaise réponse).
+   Ordinateur : la notification recouvre la question, l'emplacement n'existe pas.
+   Mobile : la notification et un modèle invisible occupent la même case ; la case
+   garde donc la même hauteur avec ou sans notification, et le champ de réponse
+   ne se déplace pas à chaque validation. La question a aussi une hauteur réservée
+   (verbe + deux lignes pour le temps), pour ne pas bouger d'une question à l'autre. */
+.feedback-slot {
+  display: contents;
+}
+
+.feedback-slot > .feedback-placeholder {
+  display: none;
+}
+
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .feedback-slot {
+    display: grid;
+    order: 2;
+  }
+
+  .feedback-slot > * {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+
+  .feedback-slot > .feedback-placeholder {
+    display: grid;
+    visibility: hidden;
+  }
+
+  .quiz-main-card .question-meta {
+    align-content: flex-start;
+    min-height: calc(2rem + 2 * 1.3rem + 4px);
+  }
+
+  .quiz-main-card .question-meta-row:first-child strong {
+    line-height: 2rem;
+  }
+
+  .quiz-main-card .question-meta-row:not(:first-child) strong {
+    line-height: 1.3rem;
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .mobile-answer-focus .feedback-slot {
+    display: grid;
+    order: 2;
+  }
+
+  .mobile-answer-focus .feedback-slot > * {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+
+  .mobile-answer-focus .feedback-slot > .feedback-placeholder {
+    display: grid;
+    visibility: hidden;
+  }
+
+  .mobile-answer-focus .quiz-main-card .question-meta {
+    align-content: flex-start;
+    min-height: calc(2rem + 2 * 1.3rem + 4px);
+  }
+
+  .mobile-answer-focus .quiz-main-card .question-meta-row:first-child strong {
+    line-height: 2rem;
+  }
+
+  .mobile-answer-focus .quiz-main-card .question-meta-row:not(:first-child) strong {
+    line-height: 1.3rem;
+  }
+
+  /* Palier court : verbe et temps à la suite, deux lignes réservées */
+  .kb-short.mobile-answer-focus .feedback-slot > .feedback-placeholder {
+    display: flex;
+  }
+
+  .kb-short.mobile-answer-focus .quiz-main-card .question-meta {
+    min-height: calc(2 * 1.5rem + 2px);
+  }
+
+  .kb-short.mobile-answer-focus .quiz-main-card .question-meta-row strong {
+    line-height: 1.5rem;
+  }
+
+  .kb-tiny.mobile-answer-focus .feedback-slot {
+    flex: 1 1 auto;
+  }
+}
+
+/* Paysage très bas : question et notification sur une seule ligne */
+@media (pointer: coarse) and (min-width: 560px) {
+  .kb-tiny.mobile-answer-focus .quiz-main-card .question-meta {
+    min-height: 1.5rem;
+  }
+}
+
+/* Hauteur de ligne identique pour toutes les lignes de la question (évite 1 px d'écart
+   quand la personne s'affiche à la suite du temps, à l'impératif). */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .quiz-main-card .question-meta-row {
+    line-height: 1.3rem;
+  }
+
+  .quiz-main-card .question-meta-row:first-child {
+    line-height: 2rem;
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .mobile-answer-focus .quiz-main-card .question-meta-row {
+    line-height: 1.3rem;
+  }
+
+  .mobile-answer-focus .quiz-main-card .question-meta-row:first-child {
+    line-height: 2rem;
+  }
+
+  .kb-short.mobile-answer-focus .quiz-main-card .question-meta-row,
+  .kb-short.mobile-answer-focus .quiz-main-card .question-meta-row:first-child {
+    line-height: 1.5rem;
+  }
+}
+
+/* Notification plus haute que son emplacement (correction longue, fin de partie) :
+   elle s'étend vers le haut, par-dessus la question, sans jamais pousser le champ. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .feedback-slot {
+    position: relative;
+  }
+
+  .feedback-slot > .feedback-toast:not(.feedback-placeholder) {
+    position: absolute;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 3;
+    box-shadow: 0 -4px 14px rgba(15, 23, 42, 0.12);
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .mobile-answer-focus .feedback-slot {
+    position: relative;
+  }
+
+  .mobile-answer-focus .feedback-slot > .feedback-toast:not(.feedback-placeholder) {
+    position: absolute;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 3;
+    box-shadow: 0 -4px 14px rgba(15, 23, 42, 0.12);
+  }
+
+  /* Palier court : titre puis correction sur deux lignes, emplacement de deux lignes */
+  .kb-short.mobile-answer-focus .feedback-toast,
+  .kb-short.mobile-answer-focus .feedback-slot > .feedback-placeholder {
+    display: grid;
+    gap: 0;
+  }
+}
+
+/* Lignes de la question alignées sur leur boîte (et non sur la ligne de base) :
+   hauteur identique quelle que soit la combinaison verbe / temps / personne. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .quiz-main-card .question-meta {
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .mobile-answer-focus .quiz-main-card .question-meta {
+    align-items: flex-start;
+  }
+}
+
+/* Palier court : hauteur de la question figée à deux lignes (plus 1 px d'arrondi
+   selon les polices), pour que le champ ne bouge pas d'un pixel entre deux questions. */
+@media (max-width: 640px), (pointer: coarse) {
+  .kb-short.mobile-answer-focus .quiz-main-card .question-meta {
+    height: calc(2 * 1.5rem + 4px);
+    min-height: 0;
+  }
+}
+
+@media (pointer: coarse) and (min-width: 560px) {
+  .kb-tiny.mobile-answer-focus .quiz-main-card .question-meta {
+    height: auto;
+    min-height: 1.5rem;
+  }
+}

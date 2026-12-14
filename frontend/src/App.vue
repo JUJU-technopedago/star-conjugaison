@@ -35,6 +35,7 @@ const mobilePreferencesOpen = ref({
 
 let mobileAnchorFrameId = null;
 let mobileFollowUpTimeoutIds = [];
+let mobileBlurTimeoutId = null;
 let isMobileFocusActive = false;
 let lastAnswerZoneTouchEndAt = 0;
 
@@ -98,7 +99,10 @@ const feedbackToast = computed(() => {
   const detailParts = [];
 
   if (feedback.value.correct) {
-    detailParts.push(isCoarsePointer() ? "Touche « Suivant » pour continuer." : "Continue avec Entrée ou le bouton Suivant.");
+    // Sur écran tactile, le bouton « Suivant » suffit : la notification reste sur une ligne.
+    if (!isCoarsePointer()) {
+      detailParts.push("Continue avec Entrée ou le bouton Suivant.");
+    }
   } else if (feedback.value.expected) {
     detailParts.push(`Correction : ${feedback.value.expected}`);
   }
@@ -126,7 +130,8 @@ function isCoarsePointer() {
   return typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
 }
 
-// Barre d'action mobile : toucher un accent ou un bouton ne doit pas fermer le clavier.
+// Barre d'action mobile : toucher un accent ou un bouton ne doit pas fermer le clavier
+// (appelé sur pointerdown et mousedown : Safari iOS déplace le focus au mousedown).
 function keepAnswerFocus(event) {
   if (!isMobileFocusActive) {
     return;
@@ -515,6 +520,11 @@ function onAnswerFocus() {
     return;
   }
 
+  if (mobileBlurTimeoutId !== null) {
+    window.clearTimeout(mobileBlurTimeoutId);
+    mobileBlurTimeoutId = null;
+  }
+
   isMobileFocusActive = true;
   document.body.classList.add("mobile-answer-focus");
   updateMobileKeyboardOffset();
@@ -526,10 +536,21 @@ function onAnswerBlur() {
     return;
   }
 
-  isMobileFocusActive = false;
-  document.body.classList.remove("mobile-answer-focus");
-  setMobileKeyboardOffset(0);
-  clearMobileFocusFollowUps();
+  // Un toucher sur un accent ou un bouton peut retirer le focus un instant avant que le champ
+  // ne le reprenne : on attend avant de quitter l'affichage de saisie, sinon la page « saute ».
+  if (mobileBlurTimeoutId !== null) {
+    window.clearTimeout(mobileBlurTimeoutId);
+  }
+  mobileBlurTimeoutId = window.setTimeout(() => {
+    mobileBlurTimeoutId = null;
+    if (document.activeElement === answerInput.value) {
+      return;
+    }
+    isMobileFocusActive = false;
+    document.body.classList.remove("mobile-answer-focus");
+    setMobileKeyboardOffset(0);
+    clearMobileFocusFollowUps();
+  }, 250);
 }
 
 function onViewportResize() {
@@ -905,7 +926,9 @@ function insertSpecialCharacter(character) {
   answer.value = `${answer.value.slice(0, start)}${character}${answer.value.slice(end)}`;
 
   const nextPosition = start + character.length;
-  inputElement.focus();
+  if (document.activeElement !== inputElement) {
+    inputElement.focus({ preventScroll: true });
+  }
   inputElement.setSelectionRange(nextPosition, nextPosition);
 }
 
@@ -1060,6 +1083,10 @@ onUnmounted(() => {
   window.removeEventListener("keydown", onWindowKeydown);
   window.visualViewport?.removeEventListener("resize", onViewportResize);
   window.visualViewport?.removeEventListener("scroll", onViewportScroll);
+  if (mobileBlurTimeoutId !== null) {
+    window.clearTimeout(mobileBlurTimeoutId);
+    mobileBlurTimeoutId = null;
+  }
   isMobileFocusActive = false;
   clearMobileFocusFollowUps();
 
@@ -1201,18 +1228,25 @@ onUnmounted(() => {
 
       <section class="card quiz" v-if="currentQuestion" ref="answerPanel">
         <div ref="quizPromptCard" class="quiz-main-card" :class="{ 'has-toast': feedbackToast, 'has-person-prefix': answerPersonPrompt }">
-          <Transition name="feedback-toast">
-            <div
-              v-if="feedbackToast"
-              class="feedback-toast"
-              :class="`is-${feedbackToast.tone}`"
-              role="status"
-              aria-live="polite"
-            >
-              <p class="feedback-toast-title">{{ feedbackToast.title }}</p>
-              <p v-if="feedbackToast.detail" class="feedback-toast-detail">{{ feedbackToast.detail }}</p>
+          <!-- Sur mobile, l'emplacement de la notification est toujours réservé : le champ ne bouge pas. -->
+          <div class="feedback-slot">
+            <Transition name="feedback-toast">
+              <div
+                v-if="feedbackToast"
+                class="feedback-toast"
+                :class="`is-${feedbackToast.tone}`"
+                role="status"
+                aria-live="polite"
+              >
+                <p class="feedback-toast-title">{{ feedbackToast.title }}</p>
+                <p v-if="feedbackToast.detail" class="feedback-toast-detail">{{ feedbackToast.detail }}</p>
+              </div>
+            </Transition>
+            <div class="feedback-toast feedback-placeholder" aria-hidden="true">
+              <p class="feedback-toast-title">Mauvaise réponse</p>
+              <p class="feedback-toast-detail">Correction : réponse</p>
             </div>
-          </Transition>
+          </div>
           <p class="quiz-badge">Défi en cours</p>
           <h2>
             <span class="question-meta">
@@ -1263,7 +1297,7 @@ onUnmounted(() => {
             ></textarea>
           </div>
 
-          <div class="answer-dock" ref="answerDock" @pointerdown="keepAnswerFocus">
+          <div class="answer-dock" ref="answerDock" @pointerdown="keepAnswerFocus" @mousedown="keepAnswerFocus">
           <div class="special-keyboard">
             <span class="special-keyboard-label">Caractères :</span>
             <button
