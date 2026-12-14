@@ -226,6 +226,11 @@ function formatPersonPrompt(person, mood, expectedAnswer = "") {
     return "qu'il / qu'elle";
   }
 
+  // Verbes impersonnels (falloir, pleuvoir) : « qu'il faille », « qu'il pleuve ».
+  if (normalizedPerson === "il") {
+    return "qu'il";
+  }
+
   if (normalizedPerson === "ils/elles") {
     return "qu'ils / qu'elles";
   }

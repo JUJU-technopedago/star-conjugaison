@@ -134,6 +134,25 @@ for (const [lemma, pool, person, expected] of NEW_VERB_FORMS) {
   });
 }
 
+for (const lemma of ['falloir', 'pleuvoir']) {
+  test(`${lemma} : personne « il » seule, « elle » refusé`, () => {
+    for (const pool of [POOLS.present, POOLS.pc, POOLS.subjPasse, [{ mood: 'subjonctif', tense: 'présent' }]]) {
+      for (let index = 0; index < 20; index += 1) {
+        const question = createQuestion('C1', 'trouver_conjugaison', { poolDefinitions: pool, allowedLemmas: [lemma] });
+        assert.equal(question.person, 'il');
+        assert.equal(question.details.person, 'il');
+        assert.doesNotMatch(question.prompt, /elle/);
+        checkAnswer(question.questionId, '__discard__');
+      }
+    }
+    const { question, accepts } = acceptedFor(lemma, POOLS.pc, 'il');
+    const participle = question.expected.split(' ')[1];
+    assert.equal(accepts(`il a ${participle}`), true);
+    assert.equal(accepts(`elle a ${participle}`), false);
+    assert.equal(accepts(`on a ${participle}`), false);
+  });
+}
+
 test('« je hais » ne s\'élide pas (h aspiré)', () => {
   assert.equal(elidesBefore('hais'), false);
   assert.equal(elidesBefore('haïssons'), false);

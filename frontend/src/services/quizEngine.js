@@ -314,7 +314,8 @@ function buildExpectedAnswers(selected) {
       answers.add(normalizeSpaces(`${auxiliaryForm} ${participle.form}`));
     }
 
-    for (const subject of getSubjects(personLabel, auxiliaryForm)) {
+    const subjects = selected.impersonal ? [{ text: 'il', gender: null }] : getSubjects(personLabel, auxiliaryForm);
+    for (const subject of subjects) {
       for (const participle of participles) {
         if (subject.gender && participle.gender && subject.gender !== participle.gender) {
           continue;
@@ -332,12 +333,12 @@ function buildQuestionByMode(mode, selected) {
 
   if (mode === 'trouver_le_temps') {
     return {
-      prompt: `Trouve le temps de "${selected.expected}" (${selected.personLabel}) pour ${displayLemma}`,
+      prompt: `Trouve le temps de "${selected.expected}" (${selected.displayPerson}) pour ${displayLemma}`,
       expected: selected.tenseRaw,
       matchStrategy: 'key',
       details: {
         conjugatedForm: selected.expected,
-        person: selected.personLabel,
+        person: selected.displayPerson,
         displayLemma
       }
     };
@@ -345,12 +346,12 @@ function buildQuestionByMode(mode, selected) {
 
   if (mode === 'trouver_infinitif') {
     return {
-      prompt: `Trouve l'infinitif de "${selected.expected}" (${selected.personLabel}, ${selected.moodRaw} ${selected.tenseRaw})`,
+      prompt: `Trouve l'infinitif de "${selected.expected}" (${selected.displayPerson}, ${selected.moodRaw} ${selected.tenseRaw})`,
       expected: displayLemma,
       matchStrategy: 'key',
       details: {
         conjugatedForm: selected.expected,
-        person: selected.personLabel,
+        person: selected.displayPerson,
         mood: selected.moodRaw,
         tense: selected.tenseRaw,
         displayLemma
@@ -363,12 +364,12 @@ function buildQuestionByMode(mode, selected) {
   const article = moodLower === 'conditionnel' || moodLower === 'subjonctif' ? 'au ' : "à l'";
 
   return {
-    prompt: `Conjugue le verbe "${displayLemma.toLocaleUpperCase('fr-FR')}" ${article}${moodLower} ${String(selected.tenseRaw).toLocaleLowerCase('fr-FR')}, à la personne "${selected.personLabel}"`,
+    prompt: `Conjugue le verbe "${displayLemma.toLocaleUpperCase('fr-FR')}" ${article}${moodLower} ${String(selected.tenseRaw).toLocaleLowerCase('fr-FR')}, à la personne "${selected.displayPerson}"`,
     expected: expectedAnswers[0],
     acceptedAnswers: expectedAnswers,
     matchStrategy: 'text',
     details: {
-      person: selected.personLabel,
+      person: selected.displayPerson,
       mood: selected.moodRaw,
       tense: selected.tenseRaw,
       displayLemma
@@ -548,6 +549,7 @@ function buildCandidates(poolDefinitions, allowedLemmas, verbGroups) {
     }
 
     const displayLemma = getDisplayLemma(variant, entry.lemma);
+    const impersonal = NORMALIZED_IMPERSONAL_LEMMAS.has(variant.key);
 
     for (const tense of entry.tenses) {
       if (!poolKeys.has(`${tense.mood}::${tense.tense}`)) {
@@ -572,6 +574,9 @@ function buildCandidates(poolDefinitions, allowedLemmas, verbGroups) {
           tenseRaw: tense.tenseRaw,
           personIndex,
           personLabel: tense.personLabels[personIndex],
+          // Verbes impersonnels : « il » seul (« il pleut », jamais « elle pleut »).
+          displayPerson: impersonal ? 'il' : tense.personLabels[personIndex],
+          impersonal,
           expected: tense.forms[personIndex],
           baseParticiple
         });
@@ -767,7 +772,7 @@ export function createQuestion(level, mode, options = {}) {
     displayLemma: selected.displayLemma,
     mood: selected.moodRaw,
     tense: selected.tenseRaw,
-    person: selected.personLabel,
+    person: selected.displayPerson,
     prompt: modeQuestion.prompt,
     timeLimitSeconds: GAME_MODES[safeMode].timeLimitSeconds ?? null,
     details: modeQuestion.details,
