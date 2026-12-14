@@ -110,6 +110,35 @@ test('un verbe hors de la liste n\'accepte qu\'un seul auxiliaire', () => {
   assert.equal(finir.accepts('suis fini'), false);
 });
 
+const NEW_VERB_FORMS = [
+  // verbe, temps, personne, correction attendue (dont les erreurs corrigées de Verbiste)
+  ['répartir', POOLS.present, 'nous', 'répartissons'],
+  ['repartir', POOLS.present, 'nous', 'repartons'],
+  ['se taire', POOLS.present, 'il/elle', 'se tait'],
+  ['se taire', POOLS.pc, 'il/elle', "s'est tu"],
+  ['suffire', POOLS.pc, 'il/elle', 'a suffi'],
+  ['émouvoir', POOLS.pc, 'nous', 'avons ému'],
+  ['accroître', POOLS.present, 'je', 'accrois'],
+  ['accroître', [{ mood: 'indicatif', tense: 'passé simple' }], 'il/elle', 'accrut'],
+  ['accroître', POOLS.pc, 'ils/elles', 'ont accru'],
+  ['haïr', POOLS.present, 'je', 'hais'],
+  ['vaincre', POOLS.present, 'il/elle', 'vainc'],
+  ["s'ennuyer", POOLS.present, 'je', "m'ennuie"],
+  ['épeler', [{ mood: 'indicatif', tense: 'futur simple' }], 'je', 'épellerai']
+];
+
+for (const [lemma, pool, person, expected] of NEW_VERB_FORMS) {
+  test(`nouveau verbe : ${lemma} (${pool[0].tense}, ${person}) → ${expected}`, () => {
+    const { question } = acceptedFor(lemma, pool, person);
+    assert.equal(question.expected, expected);
+  });
+}
+
+test('« je hais » ne s\'élide pas (h aspiré)', () => {
+  assert.equal(elidesBefore('hais'), false);
+  assert.equal(elidesBefore('haïssons'), false);
+});
+
 test('les pronominaux en s\' sont proposés et affichés correctement', () => {
   const { question } = acceptedFor("s'amuser", POOLS.present, 'nous');
   assert.equal(question.displayLemma, "s'amuser");
@@ -122,6 +151,26 @@ test('« laver » et « se laver » restent deux verbes distincts', () => {
   assert.equal(plain.question.expected, 'ai lavé');
   const pronominal = acceptedFor('se laver', POOLS.pc, 'je');
   assert.equal(pronominal.question.displayLemma, 'se laver');
+});
+
+for (const lemma of ['concerner', 'coûter', 'durer', 'émerger', 'survenir']) {
+  test(`${lemma} n'est conjugué qu'à la 3e personne, sans impératif`, () => {
+    const persons = new Set();
+    for (let index = 0; index < 300; index += 1) {
+      const question = createQuestion('C1', 'trouver_conjugaison', { allowedLemmas: [lemma], recentLemmas: [] });
+      assert.ok(question);
+      persons.add(question.person);
+      assert.notEqual(question.mood, 'Impératif');
+      checkAnswer(question.questionId, '__discard__');
+    }
+    assert.deepEqual([...persons].sort(), ['il/elle', 'ils/elles']);
+  });
+}
+
+test('les verbes supprimés de la base ne sont plus proposés', () => {
+  for (const lemma of ['renaître', 'demeurer', 'convenir', 'apparaître', 'importer']) {
+    assert.equal(createQuestion('C1', 'trouver_conjugaison', { allowedLemmas: [lemma] }), null, lemma);
+  }
 });
 
 test('un verbe hors de la base Excel n\'est jamais proposé', () => {
@@ -169,6 +218,25 @@ test('les niveaux sont cumulatifs : B1 reprend A1 et A2, sans proposer de verbes
     const question = createQuestion('A1', 'trouver_conjugaison');
     assert.equal(levelOf.get(question.displayLemma), 'A1', `${question.displayLemma} ne devrait pas sortir en A1`);
     checkAnswer(question.questionId, '__discard__');
+  }
+});
+
+test('les personnes varient : les 6 sortent dans chaque série de 6, jamais deux fois de suite', () => {
+  const persons = [];
+  for (let index = 0; index < 600; index += 1) {
+    const question = createQuestion('A1', 'trouver_conjugaison', {
+      poolDefinitions: [{ mood: 'indicatif', tense: 'présent' }],
+      verbGroups: ['group2']
+    });
+    persons.push(question.person);
+    checkAnswer(question.questionId, '__discard__');
+  }
+
+  for (let start = 0; start + 6 <= persons.length; start += 6) {
+    assert.equal(new Set(persons.slice(start, start + 6)).size, 6, `série ${start / 6 + 1} : ${persons.slice(start, start + 6).join(', ')}`);
+  }
+  for (let index = 1; index < persons.length; index += 1) {
+    assert.notEqual(persons[index], persons[index - 1], `répétition à la question ${index + 1}`);
   }
 });
 

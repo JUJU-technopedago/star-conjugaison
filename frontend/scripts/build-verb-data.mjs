@@ -5,12 +5,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { GLOBAL_ALLOWED_VERBS, LEVEL_ALLOWED_VERBS } from '../src/config/verbBase.generated.js';
 import { LEVEL_RULES } from '../src/config/cecrl.js';
-import { normalizeKey } from '../src/services/normalize.js';
+import { lemmaKey, normalizeKey } from '../src/services/normalize.js';
 
 const sourcePath = fileURLToPath(new URL('../src/data/verbs.json', import.meta.url));
 const targetPath = fileURLToPath(new URL('../src/data/verbs.slim.js', import.meta.url));
 
-const bareKey = (lemma) => normalizeKey(String(lemma ?? '').trim().replace(/^(se\s+|s['’]\s*)/i, ''));
+const bareKey = (lemma) => lemmaKey(String(lemma ?? '').trim().replace(/^(se\s+|s['’]\s*)/i, ''));
 
 const wantedLemmas = new Set(
   [...GLOBAL_ALLOWED_VERBS, ...Object.values(LEVEL_ALLOWED_VERBS).flat()].map(bareKey)
@@ -47,6 +47,56 @@ for (const entry of source) {
   slim.push(kept);
 }
 
+// Corrections des erreurs connues de la source (voir verb-corrections.json).
+const COMPOUND_TENSES = new Set([
+  'indicatif::passe compose', 'indicatif::plus que parfait', 'indicatif::passe anterieur', 'indicatif::futur anterieur',
+  'subjonctif::passe', 'subjonctif::plus que parfait', 'conditionnel::passe 1ere forme', 'conditionnel::passe 2eme forme'
+]);
+const corrections = JSON.parse(readFileSync(fileURLToPath(new URL('./verb-corrections.json', import.meta.url)), 'utf8'));
+let correctedForms = 0;
+
+for (const [lemma, correction] of Object.entries(corrections)) {
+  if (lemma.startsWith('_')) {
+    continue;
+  }
+  const entry = slim.find((verb) => verb.Infinitif['Présent'][0] === lemma);
+  if (!entry) {
+    continue; // verbe absent de la base : rien à corriger
+  }
+
+  for (const { mood, tense, index, from, to } of correction.forms ?? []) {
+    const forms = entry[mood]?.[tense];
+    if (forms?.[index] !== from) {
+      throw new Error(`[build-verb-data] ${lemma} ${mood} ${tense}[${index}] : « ${from} » attendu, « ${forms?.[index]} » trouvé`);
+    }
+    forms[index] = to;
+    correctedForms += 1;
+  }
+
+  if (correction.participle) {
+    const { from, to } = correction.participle;
+    let replaced = 0;
+    for (const [mood, tenses] of Object.entries(entry)) {
+      for (const [tense, forms] of Object.entries(tenses)) {
+        if (!COMPOUND_TENSES.has(`${normalizeKey(mood)}::${normalizeKey(tense)}`)) {
+          continue;
+        }
+        tenses[tense] = forms.map((form) => {
+          if (form === from || form.startsWith(from)) {
+            replaced += 1;
+            return to + form.slice(from.length);
+          }
+          return form;
+        });
+      }
+    }
+    if (replaced === 0) {
+      throw new Error(`[build-verb-data] ${lemma} : participe « ${from} » introuvable`);
+    }
+    correctedForms += replaced;
+  }
+}
+
 const missing = [...wantedLemmas].filter((key) => !seen.has(key));
 if (missing.length > 0) {
   console.error(`[build-verb-data] Verbes de la base absents de verbs.json : ${missing.join(', ')}`);
@@ -61,4 +111,4 @@ const output = [
 ].join('\n');
 
 writeFileSync(targetPath, output);
-console.log(`[build-verb-data] ${slim.length} verbes, ${wantedTenses.size} temps → ${(output.length / 1024).toFixed(0)} Ko`);
+console.log(`[build-verb-data] ${slim.length} verbes, ${wantedTenses.size} temps, ${correctedForms} formes corrigées → ${(output.length / 1024).toFixed(0)} Ko`);

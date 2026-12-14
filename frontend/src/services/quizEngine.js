@@ -7,7 +7,7 @@ import { B2_ALLOWED_VERBS } from '../config/b2Verbs.js';
 import { C1_ALLOWED_VERBS } from '../config/c1Verbs.js';
 import { IMPERSONAL_LEMMAS, PRONOMINAL_LEMMAS, VERB_BASE } from '../config/verbBase.generated.js';
 import { detectVerbGroup, normalizeSelectedVerbGroups } from '../config/verbGroups.js';
-import { normalizeKey } from './normalize.js';
+import { lemmaKey, normalizeKey } from './normalize.js';
 import { elidesBefore } from './elision.js';
 import verbs from './verbesData.js';
 
@@ -95,7 +95,7 @@ function hasReflexivePrefix(lemma) {
 }
 
 function bareKey(lemma) {
-  return normalizeKey(String(lemma ?? '').trim().replace(REFLEXIVE_PREFIX, ''));
+  return lemmaKey(String(lemma ?? '').trim().replace(REFLEXIVE_PREFIX, ''));
 }
 
 const PLAIN_BASE = new Map();
@@ -118,6 +118,10 @@ for (const lemma of PRONOMINAL_LEMMAS) {
 }
 
 const NORMALIZED_IMPERSONAL_LEMMAS = new Set(Array.from(IMPERSONAL_LEMMAS, (lemma) => bareKey(lemma)));
+// Verbes naturels seulement à la 3e personne (« ça coûte », « ils durent ») :
+// pas de « je concerne », « nous survenons » ni d'impératif.
+const THIRD_PERSON_ONLY_LEMMAS = new Set(['concerner', 'coûter', 'durer', 'émerger', 'survenir']);
+const THIRD_PERSON_INDEXES = new Set([2, 5]);
 
 /**
  * Résout un lemme autorisé (« se laver », « s'amuser », « laver », « souvenir »)
@@ -418,6 +422,13 @@ function getPersonLabelsForTense(moodKey, forms) {
 }
 
 function getAllowedPersonIndexes(variant, moodKey, formsLength) {
+  if (!variant.pronominal && THIRD_PERSON_ONLY_LEMMAS.has(variant.key)) {
+    if (moodKey === 'imperatif') {
+      return new Set();
+    }
+    return formsLength === 6 ? THIRD_PERSON_INDEXES : null;
+  }
+
   if (!NORMALIZED_IMPERSONAL_LEMMAS.has(variant.key)) {
     return null;
   }
@@ -465,7 +476,7 @@ function getEntryIndex() {
   entryIndex = new Map();
   for (const raw of verbs ?? []) {
     const lemma = getLemma(raw);
-    const key = normalizeKey(lemma);
+    const key = lemmaKey(lemma);
     if (!key || entryIndex.has(key)) {
       continue;
     }
@@ -587,17 +598,65 @@ function getLemmaListKey(allowedLemmas) {
 
 function getCandidates(poolDefinitions, allowedLemmas, verbGroups) {
   const cacheKey = `${poolSignature(poolDefinitions)}#${getLemmaListKey(allowedLemmas)}#${[...verbGroups].sort().join('|')}`;
-  let candidates = candidateCache.get(cacheKey);
+  let pool = candidateCache.get(cacheKey);
 
-  if (!candidates) {
-    candidates = buildCandidates(poolDefinitions, allowedLemmas, verbGroups);
+  if (!pool) {
+    const all = buildCandidates(poolDefinitions, allowedLemmas, verbGroups);
+    const byPerson = new Map();
+    for (const candidate of all) {
+      if (!byPerson.has(candidate.personLabel)) {
+        byPerson.set(candidate.personLabel, []);
+      }
+      byPerson.get(candidate.personLabel).push(candidate);
+    }
+    pool = { all, byPerson, persons: [...byPerson.keys()] };
     if (candidateCache.size >= MAX_CACHED_CANDIDATE_SETS) {
       candidateCache.delete(candidateCache.keys().next().value);
     }
-    candidateCache.set(cacheKey, candidates);
+    candidateCache.set(cacheKey, pool);
   }
 
-  return candidates;
+  return pool;
+}
+
+// « Sac mélangé » de personnes par contexte de jeu : chaque personne sort une fois
+// avant qu'une autre ne revienne, et jamais deux fois de suite au remélange.
+const personBagByScope = new Map();
+
+function shuffle(items, randomFn) {
+  const result = [...items];
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor((randomFn?.() ?? Math.random()) * (index + 1));
+    [result[index], result[swapIndex]] = [result[swapIndex], result[index]];
+  }
+  return result;
+}
+
+function drawPerson(scopeKey, persons, randomFn) {
+  if (!scopeKey || persons.length <= 1) {
+    return persons[0] ?? null;
+  }
+
+  let bag = personBagByScope.get(scopeKey);
+  const available = new Set(persons);
+  if (bag) {
+    bag.remaining = bag.remaining.filter((person) => available.has(person));
+  }
+
+  if (!bag || bag.remaining.length === 0) {
+    const remaining = shuffle(persons, randomFn);
+    const last = bag?.last;
+    // La prochaine personne tirée est la dernière du tableau : éviter qu'elle répète la précédente.
+    if (last && remaining[remaining.length - 1] === last) {
+      [remaining[0], remaining[remaining.length - 1]] = [remaining[remaining.length - 1], remaining[0]];
+    }
+    bag = { remaining, last };
+    personBagByScope.set(scopeKey, bag);
+  }
+
+  const person = bag.remaining.pop();
+  bag.last = person;
+  return person;
 }
 
 function pickRandomItem(items, randomFn) {
@@ -614,10 +673,13 @@ function pickQuestion(poolDefinitions, options = {}) {
     return null;
   }
 
-  const eligible = getCandidates(poolDefinitions, options.allowedLemmas ?? [], normalizeSelectedVerbGroups(options.verbGroups));
-  if (eligible.length === 0) {
+  const pool = getCandidates(poolDefinitions, options.allowedLemmas ?? [], normalizeSelectedVerbGroups(options.verbGroups));
+  if (pool.all.length === 0) {
     return null;
   }
+
+  const person = drawPerson(options.scopeKey, pool.persons, options.random);
+  const eligible = (person && pool.byPerson.get(person)) || pool.all;
 
   const recentLemmas = new Set(options.recentLemmas ?? []);
   if (recentLemmas.size === 0) {
@@ -673,7 +735,8 @@ export function createQuestion(level, mode, options = {}) {
     allowedLemmas,
     verbGroups: selectedVerbGroups,
     recentLemmas: options.recentLemmas ?? recentForScope,
-    random: options.random
+    random: options.random,
+    scopeKey
   });
   if (!selected) {
     return null;

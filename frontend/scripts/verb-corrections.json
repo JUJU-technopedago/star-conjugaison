@@ -1,0 +1,26 @@
+{
+  "_comment": "Corrections d'erreurs de verbs.json (Verbiste), appliquées par build-verb-data.mjs. Chaque correction vérifie l'ancienne valeur : si la source change, la génération échoue au lieu de corriger à l'aveugle.",
+  "taire": {
+    "forms": [
+      { "mood": "Indicatif", "tense": "Présent", "index": 2, "from": "taît", "to": "tait" }
+    ]
+  },
+  "suffire": {
+    "participle": { "from": "suffit", "to": "suffi" }
+  },
+  "émouvoir": {
+    "participle": { "from": "émû", "to": "ému" }
+  },
+  "accroître": {
+    "forms": [
+      { "mood": "Indicatif", "tense": "Présent", "index": 0, "from": "accroîs", "to": "accrois" },
+      { "mood": "Indicatif", "tense": "Présent", "index": 1, "from": "accroîs", "to": "accrois" },
+      { "mood": "Indicatif", "tense": "Passé simple", "index": 0, "from": "accrûs", "to": "accrus" },
+      { "mood": "Indicatif", "tense": "Passé simple", "index": 1, "from": "accrûs", "to": "accrus" },
+      { "mood": "Indicatif", "tense": "Passé simple", "index": 2, "from": "accrût", "to": "accrut" },
+      { "mood": "Indicatif", "tense": "Passé simple", "index": 5, "from": "accrûrent", "to": "accrurent" },
+      { "mood": "Impératif", "tense": "Présent", "index": 0, "from": "accroîs", "to": "accrois" }
+    ],
+    "participle": { "from": "accrû", "to": "accru" }
+  }
+}
