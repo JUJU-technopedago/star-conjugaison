@@ -47,7 +47,10 @@ test('compound tense accepts the auxiliary plus participle', () => {
   let question = null;
 
   for (let index = 0; index < 5000; index += 1) {
-    const candidate = createQuestion('B1', 'trouver_conjugaison');
+    const candidate = createQuestion('B1', 'trouver_conjugaison', {
+      poolDefinitions: [{ mood: 'indicatif', tense: 'passé composé' }],
+      allowedLemmas: ['finir']
+    });
     if (candidate.lemma === 'finir' && candidate.person === 'je' && candidate.tense === 'Passé composé') {
       question = candidate;
       break;

@@ -1,3 +1,2 @@
-import verbs from '../data/verbs.json' with { type: 'json' };
-
-export default verbs;
+// Données allégées générées par scripts/build-verb-data.mjs (npm run data).
+export { default } from '../data/verbs.slim.js';

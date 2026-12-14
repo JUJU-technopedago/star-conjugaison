@@ -8,6 +8,7 @@ import { C1_ALLOWED_VERBS } from '../config/c1Verbs.js';
 import { IMPERSONAL_LEMMAS, PRONOMINAL_LEMMAS, VERB_BASE } from '../config/verbBase.generated.js';
 import { detectVerbGroup, normalizeSelectedVerbGroups } from '../config/verbGroups.js';
 import { normalizeKey } from './normalize.js';
+import { elidesBefore } from './elision.js';
 import verbs from './verbesData.js';
 
 const QUESTION_TTL_MS = 1000 * 60 * 10;
@@ -15,30 +16,11 @@ const questionStore = new Map();
 const recentLemmaByScope = new Map();
 const MAX_RECENT_LEMMAS = 4;
 const DEFAULT_MODE = 'trouver_conjugaison';
-const NORMALIZED_PRONOMINAL_LEMMAS = new Set(Array.from(PRONOMINAL_LEMMAS, (lemma) => normalizeKey(lemma)));
 const GROUP_KEY_BY_NUMBER = {
   1: 'group1',
   2: 'group2',
   3: 'group3'
 };
-const VERB_GROUP_BY_LEMMA = new Map();
-
-for (const entry of VERB_BASE) {
-  const normalizedInfinitive = normalizeKey(entry?.infinitif);
-  const groupKey = GROUP_KEY_BY_NUMBER[Number(entry?.groupe)] ?? null;
-  if (!normalizedInfinitive || !groupKey) {
-    continue;
-  }
-
-  VERB_GROUP_BY_LEMMA.set(normalizedInfinitive, groupKey);
-
-  if (normalizedInfinitive.startsWith('se ')) {
-    const bareLemma = normalizedInfinitive.slice(3);
-    if (bareLemma && !VERB_GROUP_BY_LEMMA.has(bareLemma)) {
-      VERB_GROUP_BY_LEMMA.set(bareLemma, groupKey);
-    }
-  }
-}
 
 const GAME_MODES = {
   trouver_conjugaison: { label: 'Trouver la conjugaison' },
@@ -49,27 +31,7 @@ const GAME_MODES = {
 
 const SIX_PERSON_LABELS = ['je', 'tu', 'il/elle', 'nous', 'vous', 'ils/elles'];
 const THREE_PERSON_IMPERATIVE_LABELS = ['tu', 'nous', 'vous'];
-const ETRE_AUXILIARY_LEMMAS = new Set([
-  'aller',
-  'arriver',
-  'parvenir',
-  'descendre',
-  'devenir',
-  'entrer',
-  'monter',
-  'mourir',
-  'naître',
-  'partir',
-  'passer',
-  'rentrer',
-  'rester',
-  'retourner',
-  'revenir',
-  'sortir',
-  'tomber',
-  'venir'
-]);
-const DUAL_AUXILIARY_BASE_LEMMAS = ['entrer', 'sortir', 'retourner', 'passer', 'monter', 'descendre'];
+const SINGULAR_PERSONS = new Set(['je', 'tu', 'il/elle']);
 const AUXILIARY_CONJUGATIONS = {
   avoir: {
     present: ['ai', 'as', 'a', 'avons', 'avez', 'ont'],
@@ -108,6 +70,122 @@ const REFLEXIVE_PRONOUN_BY_PERSON = {
   vous: { full: 'vous', elided: 'vous' },
   'ils/elles': { full: 'se', elided: "s'" }
 };
+// Pronominaux dont le pronom est complément indirect : participe invariable
+// (« ils se sont parlé », « elles se sont demandé »).
+const INVARIABLE_PRONOMINAL_PARTICIPLES = new Set(['complaire', 'demander', 'parler']);
+// Verbes à double auxiliaire (être sans COD, avoir avec COD). Cette liste fait foi,
+// y compris contre la base Excel : seuls ces verbes acceptent les deux auxiliaires.
+const DUAL_AUXILIARY_LEMMAS = new Set([
+  'monter', 'remonter',
+  'descendre', 'redescendre',
+  'entrer', 'rentrer',
+  'sortir', 'ressortir',
+  'passer', 'repasser',
+  'retourner'
+]);
+
+// ---------------------------------------------------------------------------
+// Lexique (source de vérité : base_verbes.xlsx → verbBase.generated.js)
+// ---------------------------------------------------------------------------
+
+const REFLEXIVE_PREFIX = /^(se\s+|s['’]\s*)/i;
+
+function hasReflexivePrefix(lemma) {
+  return REFLEXIVE_PREFIX.test(String(lemma ?? '').trim());
+}
+
+function bareKey(lemma) {
+  return normalizeKey(String(lemma ?? '').trim().replace(REFLEXIVE_PREFIX, ''));
+}
+
+const PLAIN_BASE = new Map();
+const PRONOMINAL_BASE = new Map();
+
+for (const entry of VERB_BASE) {
+  const key = bareKey(entry?.infinitif);
+  if (!key) {
+    continue;
+  }
+  const isPronominal = Boolean(entry.pronominal) || hasReflexivePrefix(entry.infinitif);
+  (isPronominal ? PRONOMINAL_BASE : PLAIN_BASE).set(key, entry);
+}
+
+for (const lemma of PRONOMINAL_LEMMAS) {
+  const key = bareKey(lemma);
+  if (key && !PRONOMINAL_BASE.has(key)) {
+    PRONOMINAL_BASE.set(key, { infinitif: lemma, pronominal: true, auxiliaire1: 'être' });
+  }
+}
+
+const NORMALIZED_IMPERSONAL_LEMMAS = new Set(Array.from(IMPERSONAL_LEMMAS, (lemma) => bareKey(lemma)));
+
+/**
+ * Résout un lemme autorisé (« se laver », « s'amuser », « laver », « souvenir »)
+ * en variante : verbe de base + emploi pronominal ou non + fiche Excel.
+ */
+function resolveVariant(lemma) {
+  const key = bareKey(lemma);
+  if (!key) {
+    return null;
+  }
+
+  let pronominal;
+  if (hasReflexivePrefix(lemma)) {
+    pronominal = true;
+  } else if (PLAIN_BASE.has(key)) {
+    pronominal = false;
+  } else {
+    pronominal = PRONOMINAL_BASE.has(key);
+  }
+
+  const info = (pronominal ? PRONOMINAL_BASE : PLAIN_BASE).get(key) ?? null;
+  return {
+    key,
+    pronominal,
+    info,
+    variantKey: pronominal ? `se ${key}` : key
+  };
+}
+
+function getVariantGroup(variant, dataLemma) {
+  const info = variant.info ?? PLAIN_BASE.get(variant.key) ?? PRONOMINAL_BASE.get(variant.key);
+  return GROUP_KEY_BY_NUMBER[Number(info?.groupe)] ?? detectVerbGroup(dataLemma);
+}
+
+function getDisplayLemma(variant, dataLemma) {
+  const bare = String(dataLemma ?? '').trim().toLocaleLowerCase('fr-FR');
+  if (!variant.pronominal) {
+    return bare;
+  }
+
+  if (variant.info?.infinitif && hasReflexivePrefix(variant.info.infinitif)) {
+    return String(variant.info.infinitif).trim().toLocaleLowerCase('fr-FR');
+  }
+
+  return elidesBefore(bare) ? `s'${bare}` : `se ${bare}`;
+}
+
+/** Auxiliaires acceptés ; pour les verbes à double auxiliaire (DUAL_AUXILIARY_LEMMAS), « être » est affiché en premier. */
+function getAuxiliaryKeys(variant) {
+  if (variant.pronominal) {
+    return ['etre'];
+  }
+
+  if (DUAL_AUXILIARY_LEMMAS.has(variant.key)) {
+    return ['etre', 'avoir'];
+  }
+
+  // Hors liste des doubles auxiliaires, seul l'auxiliaire principal de la base Excel compte.
+  return normalizeKey(variant.info?.auxiliaire1) === 'etre' ? ['etre'] : ['avoir'];
+}
+
+// ---------------------------------------------------------------------------
+// Construction des réponses attendues
+// ---------------------------------------------------------------------------
+
+function normalizeSpaces(value) {
+  return String(value ?? '').trim().replace(/\s+/g, ' ');
+}
 
 function ensureLevel(level) {
   return LEVEL_RULES[level] ? level : 'A1';
@@ -117,316 +195,140 @@ function ensureMode(mode) {
   return mode && GAME_MODES[mode] ? mode : DEFAULT_MODE;
 }
 
-function normalizeLemma(lemma) {
-  return normalizeKey(lemma);
+function getCompoundTenseBase(moodRaw, tenseRaw) {
+  return COMPOUND_TENSE_BASES[`${normalizeKey(moodRaw)}:${normalizeKey(tenseRaw)}`] ?? null;
 }
 
-function getConfiguredVerbGroup(lemma) {
-  const normalizedLemma = normalizeLemma(lemma);
-  return VERB_GROUP_BY_LEMMA.get(normalizedLemma) ?? VERB_GROUP_BY_LEMMA.get(`se ${normalizedLemma}`) ?? detectVerbGroup(lemma);
-}
-
-function expandReflexiveVariants(lemmas) {
-  const expanded = new Set();
-  for (const lemma of lemmas) {
-    expanded.add(lemma);
-    const normalized = normalizeLemma(lemma);
-    if (normalized.startsWith('se ')) {
-      expanded.add(lemma.slice(3));
-    }
-    if (normalized.startsWith("s'")) {
-      expanded.add(lemma.slice(2));
-    }
-  }
-  return Array.from(expanded);
-}
-
-function expandGloballyAllowedVerbs() {
-  return expandReflexiveVariants(GLOBAL_ALLOWED_VERBS);
-}
-
-const A1_ALLOWED_VERBS = [...a1Group1Verbs, ...a1Group2Verbs, ...a1Group3Verbs];
-const LEVEL_ALLOWED_VERBS = {
-  A1: A1_ALLOWED_VERBS,
-  A2: A2_ALLOWED_VERBS,
-  B1: B1_ALLOWED_VERBS,
-  B2: B2_ALLOWED_VERBS,
-  C1: C1_ALLOWED_VERBS
-};
-
-function getAllowedLemmasForLevel(level) {
-  const levelLemmas = LEVEL_ALLOWED_VERBS[level];
-  if (Array.isArray(levelLemmas) && levelLemmas.length > 0) {
-    return expandReflexiveVariants(levelLemmas);
+/**
+ * Formes du participe selon l'auxiliaire et la personne.
+ * Chaque forme porte un genre ('m' | 'f') pour vérifier l'accord avec il/elle/ils/elles.
+ */
+function getParticipleForms(baseParticiple, usesEtre, personLabel, invariable) {
+  if (!usesEtre || invariable) {
+    return [{ form: baseParticiple, gender: null }];
   }
 
-  return expandGloballyAllowedVerbs();
+  const masculineSingular = { form: baseParticiple, gender: 'm' };
+  const feminineSingular = { form: `${baseParticiple}e`, gender: 'f' };
+  const masculinePlural = { form: /[sx]$/i.test(baseParticiple) ? baseParticiple : `${baseParticiple}s`, gender: 'm' };
+  const femininePlural = { form: `${baseParticiple}es`, gender: 'f' };
+
+  if (personLabel === 'vous') {
+    // « vous » de politesse : le singulier est aussi correct.
+    return [masculinePlural, femininePlural, masculineSingular, feminineSingular];
+  }
+
+  return SINGULAR_PERSONS.has(personLabel)
+    ? [masculineSingular, feminineSingular]
+    : [masculinePlural, femininePlural];
 }
 
-function escapeHtml(value) {
-  return String(value)
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function formatVerbForPrompt(lemma) {
-  return escapeHtml(String(lemma).toLocaleUpperCase('fr-FR'));
-}
-
-function formatModeAndTenseForPrompt(mood, tense) {
-  return escapeHtml(`${String(mood).toLocaleLowerCase('fr-FR')} ${String(tense).toLocaleLowerCase('fr-FR')}`);
-}
-
-function formatModeAndTenseWithArticle(mood, tense) {
-  const moodLower = String(mood).toLocaleLowerCase('fr-FR');
-  const tenseLower = String(tense).toLocaleLowerCase('fr-FR');
-  const article = moodLower === 'conditionnel' || moodLower === 'subjonctif' ? 'au ' : "à l'";
-  return `${article}${moodLower} ${tenseLower}`;
-}
-
-function formatPersonForPrompt(person) {
-  const value = String(person ?? '');
-  return escapeHtml(value.charAt(0).toLocaleUpperCase('fr-FR') + value.slice(1));
-}
-
-function formatMoodAndTenseForPrompt(mood, tense) {
-  const moodValue = String(mood ?? '');
-  const tenseValue = String(tense ?? '');
-  const displayMood = moodValue.charAt(0).toLocaleUpperCase('fr-FR') + moodValue.slice(1);
-  return escapeHtml(`${displayMood} ${tenseValue}`);
-}
-
-function getSubjectVariants(personLabel) {
+/** Sujets possibles, avec le genre qu'ils imposent au participe accordé. */
+function getSubjects(personLabel, nextWord) {
   switch (personLabel) {
     case 'je':
-      return ['je', "j'"];
+      return [{ text: elidesBefore(nextWord) ? "j'" : 'je', gender: null }];
     case 'tu':
     case 'nous':
     case 'vous':
-      return [personLabel];
+      return [{ text: personLabel, gender: null }];
     case 'il/elle':
-      return ['il', 'elle', 'on'];
+      return [
+        { text: 'il', gender: 'm' },
+        { text: 'elle', gender: 'f' },
+        { text: 'on', gender: null }
+      ];
     case 'ils/elles':
-      return ['ils', 'elles'];
+      return [
+        { text: 'ils', gender: 'm' },
+        { text: 'elles', gender: 'f' }
+      ];
     default:
       return [];
   }
 }
 
-function normalizeSpaces(value) {
-  return String(value).trim().replace(/\s+/g, ' ');
+function joinWords(first, rest) {
+  return normalizeSpaces(first.endsWith("'") ? `${first}${rest}` : `${first} ${rest}`);
 }
 
-function startsWithVowelOrH(word) {
-  return /^[aeiouyhàâäéèêëîïôöùûüœ]/i.test(String(word ?? '').trim());
-}
-
-function maybeAddAgreementVariants(participle, usesEtre) {
-  if (!usesEtre) {
-    return [participle];
-  }
-
-  const variants = new Set([participle]);
-  if (!/[sx]$/i.test(participle)) {
-    // Masculine singular: generate all four agreement forms
-    variants.add(`${participle}e`);
-    variants.add(`${participle}s`);
-    variants.add(`${participle}es`);
-  } else if (/[^sx]s$/i.test(participle)) {
-    // Masculine plural (e.g. "venus"): derive the singular base and add missing feminine forms
-    const base = participle.slice(0, -1);
-    variants.add(base);
-    variants.add(`${base}e`);
-    variants.add(`${base}es`);
-  }
-  return Array.from(variants);
-}
-
-function isReflexiveLemma(normalizedLemma) {
-  return normalizedLemma.startsWith('se ') || normalizedLemma.startsWith("s'");
-}
-
-function isPronominalLemma(lemma) {
-  const normalizedLemma = normalizeLemma(lemma);
-  return (
-    NORMALIZED_PRONOMINAL_LEMMAS.has(normalizedLemma) ||
-    NORMALIZED_PRONOMINAL_LEMMAS.has(`se ${normalizedLemma}`) ||
-    isReflexiveLemma(normalizedLemma)
-  );
-}
-
-function getDisplayLemma(lemma) {
-  const rawLemma = String(lemma ?? '').trim().toLocaleLowerCase('fr-FR');
-  const normalizedLemma = normalizeLemma(rawLemma);
-
-  if (isReflexiveLemma(normalizedLemma)) {
-    return rawLemma;
-  }
-
-  if (NORMALIZED_PRONOMINAL_LEMMAS.has(`se ${normalizedLemma}`)) {
-    return `se ${rawLemma}`;
-  }
-
-  return rawLemma;
-}
-
-function getReflexivePronounForms(personLabel, nextWord) {
+function getReflexivePronoun(personLabel, nextWord) {
   const pronoun = REFLEXIVE_PRONOUN_BY_PERSON[personLabel];
   if (!pronoun) {
-    return [];
+    return null;
   }
-
-  if (pronoun.full === pronoun.elided) {
-    return [pronoun.full];
-  }
-
-  return startsWithVowelOrH(nextWord) ? [pronoun.elided] : [pronoun.full];
-}
-
-function addReflexiveSequence(answers, reflexivePronoun, chunks) {
-  const tail = chunks.join(' ');
-  if (reflexivePronoun.endsWith("'")) {
-    answers.add(normalizeSpaces(`${reflexivePronoun}${tail}`));
-    return;
-  }
-
-  answers.add(normalizeSpaces(`${reflexivePronoun} ${tail}`));
+  return elidesBefore(nextWord) ? pronoun.elided : pronoun.full;
 }
 
 function buildPronominalImperativeAnswers(verbForm, personLabel) {
-  if (personLabel === 'tu') {
-    return [`${verbForm}-toi`];
-  }
-
-  if (personLabel === 'nous') {
-    return [`${verbForm}-nous`];
-  }
-
-  if (personLabel === 'vous') {
-    return [`${verbForm}-vous`];
-  }
-
-  return [];
-}
-
-function isDualAuxiliaryLemma(lemma) {
-  const normalizedLemma = normalizeLemma(lemma);
-  if (isReflexiveLemma(normalizedLemma)) {
-    return false;
-  }
-
-  return DUAL_AUXILIARY_BASE_LEMMAS.some((baseLemma) => {
-    return normalizedLemma === baseLemma || normalizedLemma.endsWith(baseLemma);
-  });
-}
-
-function getAuxiliaryKeys(lemma) {
-  const normalizedLemma = normalizeLemma(lemma);
-  if (isPronominalLemma(normalizedLemma)) {
-    return ['etre'];
-  }
-
-  if (isDualAuxiliaryLemma(normalizedLemma)) {
-    return ['etre', 'avoir'];
-  }
-
-  return ETRE_AUXILIARY_LEMMAS.has(normalizedLemma) ? ['etre'] : ['avoir'];
-}
-
-function getCompoundTenseBase(moodRaw, tenseRaw) {
-  return COMPOUND_TENSE_BASES[`${normalizeKey(moodRaw)}:${normalizeKey(tenseRaw)}`] ?? null;
+  const suffix = { tu: 'toi', nous: 'nous', vous: 'vous' }[personLabel];
+  return suffix ? [`${verbForm}-${suffix}`] : [];
 }
 
 function buildExpectedAnswers(selected) {
+  const { variant, personLabel } = selected;
   const compoundBase = getCompoundTenseBase(selected.moodRaw, selected.tenseRaw);
-  const isPronominal = isPronominalLemma(selected.lemma);
 
-  if (!compoundBase && isPronominal) {
-    const baseForm = normalizeSpaces(selected.expected);
+  if (!compoundBase) {
+    const form = normalizeSpaces(selected.expected);
+    if (!variant.pronominal) {
+      return [form];
+    }
+
     if (selected.mood === 'imperatif') {
-      const imperativeAnswers = buildPronominalImperativeAnswers(baseForm, selected.personLabel);
+      const imperativeAnswers = buildPronominalImperativeAnswers(form, personLabel);
       if (imperativeAnswers.length > 0) {
         return imperativeAnswers;
       }
     }
 
-    const pronounForms = getReflexivePronounForms(selected.personLabel, baseForm);
-    if (pronounForms.length === 0) {
-      return [baseForm];
-    }
-
-    const answers = new Set();
-    for (const pronoun of pronounForms) {
-      addReflexiveSequence(answers, pronoun, [baseForm]);
-    }
-
-    return Array.from(answers);
+    const pronoun = getReflexivePronoun(personLabel, form);
+    return pronoun ? [joinWords(pronoun, form)] : [form];
   }
 
-  if (!compoundBase) {
-    return [normalizeSpaces(selected.expected)];
-  }
-
-  const auxiliaryKeys = getAuxiliaryKeys(selected.lemma);
-  const subjectVariants = getSubjectVariants(selected.personLabel);
+  const baseParticiple = normalizeSpaces(selected.baseParticiple);
+  const invariable = variant.pronominal && INVARIABLE_PRONOMINAL_PARTICIPLES.has(variant.key);
   const answers = new Set();
-  const normalizedParticiple = normalizeSpaces(selected.expected);
 
-  for (const auxiliaryKey of auxiliaryKeys) {
-    const auxiliaryForms = AUXILIARY_CONJUGATIONS[auxiliaryKey]?.[compoundBase];
-    if (!auxiliaryForms) {
+  for (const auxiliaryKey of getAuxiliaryKeys(variant)) {
+    const auxiliaryForm = AUXILIARY_CONJUGATIONS[auxiliaryKey]?.[compoundBase]?.[selected.personIndex];
+    if (!auxiliaryForm) {
       continue;
     }
 
-    const auxiliaryForm = auxiliaryForms[selected.personIndex];
-    const participleVariants = maybeAddAgreementVariants(normalizedParticiple, auxiliaryKey === 'etre');
-    const pronounForms = isPronominal ? getReflexivePronounForms(selected.personLabel, auxiliaryForm) : [];
+    const participles = getParticipleForms(baseParticiple, auxiliaryKey === 'etre', personLabel, invariable);
 
-    for (const participle of participleVariants) {
-      if (isPronominal) {
-        for (const pronoun of pronounForms) {
-          addReflexiveSequence(answers, pronoun, [auxiliaryForm, participle]);
-        }
-        continue;
+    if (variant.pronominal) {
+      const pronoun = getReflexivePronoun(personLabel, auxiliaryForm);
+      for (const participle of participles) {
+        answers.add(joinWords(pronoun ?? '', `${auxiliaryForm} ${participle.form}`));
       }
+      continue;
+    }
 
-      answers.add(normalizeSpaces(`${auxiliaryForm} ${participle}`));
-      for (const subject of subjectVariants) {
-        if (subject.endsWith("'")) {
-          answers.add(normalizeSpaces(`${subject}${auxiliaryForm} ${participle}`));
-        } else {
-          answers.add(normalizeSpaces(`${subject} ${auxiliaryForm} ${participle}`));
+    for (const participle of participles) {
+      answers.add(normalizeSpaces(`${auxiliaryForm} ${participle.form}`));
+    }
+
+    for (const subject of getSubjects(personLabel, auxiliaryForm)) {
+      for (const participle of participles) {
+        if (subject.gender && participle.gender && subject.gender !== participle.gender) {
+          continue;
         }
+        answers.add(joinWords(subject.text, `${auxiliaryForm} ${participle.form}`));
       }
     }
   }
 
-  if (answers.size === 0) {
-    return [normalizedParticiple];
-  }
-
-  return Array.from(answers);
+  return answers.size > 0 ? Array.from(answers) : [baseParticiple];
 }
 
 function buildQuestionByMode(mode, selected) {
-  const displayLemma = getDisplayLemma(selected.lemma);
-  const verbPrompt = formatVerbForPrompt(displayLemma);
-  const moodAndTenseWithArticle = formatModeAndTenseWithArticle(selected.moodRaw, selected.tenseRaw);
-  const personPrompt = formatPersonForPrompt(selected.personLabel);
-  const expectedAnswers = buildExpectedAnswers(selected);
-  const verticalPromptHtml = [
-    `<div class="question-meta-row"><span class="question-meta-label">Verbe :</span><strong>${verbPrompt}</strong></div>`,
-    `<div class="question-meta-row"><span class="question-meta-label">temps :</span><strong>${formatMoodAndTenseForPrompt(selected.moodRaw, selected.tenseRaw)}</strong></div>`,
-    `<div class="question-meta-row"><span class="question-meta-label">personne :</span><strong>${personPrompt}</strong></div>`
-  ].join('');
+  const displayLemma = selected.displayLemma;
 
   if (mode === 'trouver_le_temps') {
     return {
       prompt: `Trouve le temps de "${selected.expected}" (${selected.personLabel}) pour ${displayLemma}`,
-      promptHtml: `<div class="question-meta question-meta--compact"><div class="question-meta-row"><span class="question-meta-label">Forme :</span><strong>"${escapeHtml(selected.expected)}"</strong></div><div class="question-meta-row"><span class="question-meta-label">Verbe :</span><strong>${verbPrompt}</strong></div><div class="question-meta-row"><span class="question-meta-label">personne :</span><strong>${personPrompt}</strong></div></div>`,
       expected: selected.tenseRaw,
       matchStrategy: 'key',
       details: {
@@ -440,7 +342,6 @@ function buildQuestionByMode(mode, selected) {
   if (mode === 'trouver_infinitif') {
     return {
       prompt: `Trouve l'infinitif de "${selected.expected}" (${selected.personLabel}, ${selected.moodRaw} ${selected.tenseRaw})`,
-      promptHtml: `<div class="question-meta question-meta--compact"><div class="question-meta-row"><span class="question-meta-label">Forme :</span><strong>"${escapeHtml(selected.expected)}"</strong></div><div class="question-meta-row"><span class="question-meta-label">temps :</span><strong>${formatMoodAndTenseForPrompt(selected.moodRaw, selected.tenseRaw)}</strong></div><div class="question-meta-row"><span class="question-meta-label">personne :</span><strong>${personPrompt}</strong></div></div>`,
       expected: displayLemma,
       matchStrategy: 'key',
       details: {
@@ -453,9 +354,12 @@ function buildQuestionByMode(mode, selected) {
     };
   }
 
+  const expectedAnswers = buildExpectedAnswers(selected);
+  const moodLower = String(selected.moodRaw).toLocaleLowerCase('fr-FR');
+  const article = moodLower === 'conditionnel' || moodLower === 'subjonctif' ? 'au ' : "à l'";
+
   return {
-    prompt: `Conjugue le verbe "${String(displayLemma).toLocaleUpperCase('fr-FR')}" ${moodAndTenseWithArticle}, à la personne "${selected.personLabel}"`,
-    promptHtml: `<div class="question-meta">${verticalPromptHtml}</div>`,
+    prompt: `Conjugue le verbe "${displayLemma.toLocaleUpperCase('fr-FR')}" ${article}${moodLower} ${String(selected.tenseRaw).toLocaleLowerCase('fr-FR')}, à la personne "${selected.personLabel}"`,
     expected: expectedAnswers[0],
     acceptedAnswers: expectedAnswers,
     matchStrategy: 'text',
@@ -468,18 +372,10 @@ function buildQuestionByMode(mode, selected) {
   };
 }
 
-function isAnswerCorrect(expected, answer, strategy) {
-  if (Array.isArray(expected)) {
-    return expected.some((candidate) => isAnswerCorrect(candidate, answer, strategy));
-  }
-
-  const cleanExpected = normalizeSpaces(expected);
+function isAnswerCorrect(expected, answer) {
+  const candidates = Array.isArray(expected) ? expected : [expected];
   const cleanAnswer = normalizeSpaces(answer);
-
-  if (strategy === 'key') {
-    return cleanExpected === cleanAnswer;
-  }
-  return cleanExpected === cleanAnswer;
+  return candidates.some((candidate) => normalizeSpaces(candidate) === cleanAnswer);
 }
 
 function cleanExpiredQuestions() {
@@ -491,38 +387,38 @@ function cleanExpiredQuestions() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Index des conjugaisons (construit une seule fois) et candidats (mis en cache)
+// ---------------------------------------------------------------------------
+
 function getLemma(entry) {
   return (
     entry?.infinitif?.['présent']?.[0] ??
     entry?.Infinitif?.['Présent']?.[0] ??
     entry?.infinitif?.['Present']?.[0] ??
     entry?.Infinitif?.['Present']?.[0] ??
-    'verbe inconnu'
+    null
   );
 }
 
-function isSixPersonTense(forms) {
-  return Array.isArray(forms) && forms.length === 6 && forms.every((form) => typeof form === 'string');
-}
-
-function isThreePersonTense(forms) {
-  return Array.isArray(forms) && forms.length === 3 && forms.every((form) => typeof form === 'string');
+function isStringArray(forms, length) {
+  return Array.isArray(forms) && forms.length === length && forms.every((form) => typeof form === 'string');
 }
 
 function getPersonLabelsForTense(moodKey, forms) {
-  if (isSixPersonTense(forms)) {
+  if (isStringArray(forms, 6)) {
     return SIX_PERSON_LABELS;
   }
 
-  if (moodKey === 'imperatif' && isThreePersonTense(forms)) {
+  if (moodKey === 'imperatif' && isStringArray(forms, 3)) {
     return THREE_PERSON_IMPERATIVE_LABELS;
   }
 
   return null;
 }
 
-function getAllowedPersonIndexes(lemma, moodKey, formsLength) {
-  if (!IMPERSONAL_LEMMAS.has(normalizeLemma(lemma))) {
+function getAllowedPersonIndexes(variant, moodKey, formsLength) {
+  if (!NORMALIZED_IMPERSONAL_LEMMAS.has(variant.key)) {
     return null;
   }
 
@@ -530,11 +426,7 @@ function getAllowedPersonIndexes(lemma, moodKey, formsLength) {
     return new Set();
   }
 
-  if (formsLength === 6) {
-    return new Set([2]);
-  }
-
-  return null;
+  return formsLength === 6 ? new Set([2]) : null;
 }
 
 function buildTenseIndex(entry) {
@@ -543,8 +435,8 @@ function buildTenseIndex(entry) {
     if (!moodValue || typeof moodValue !== 'object') {
       continue;
     }
+    const moodKey = normalizeKey(moodName);
     for (const [tenseName, forms] of Object.entries(moodValue)) {
-      const moodKey = normalizeKey(moodName);
       const personLabels = getPersonLabelsForTense(moodKey, forms);
       if (!personLabels) {
         continue;
@@ -562,23 +454,150 @@ function buildTenseIndex(entry) {
   return index;
 }
 
-function getEntries() {
-  return (verbs ?? []).map((entry) => {
-    const lemma = getLemma(entry);
-    return {
-      lemma,
-      tenses: buildTenseIndex(entry)
-    };
-  }).filter((entry) => entry.tenses.length > 0);
+let entryIndex = null;
+
+/** lemme normalisé → { lemma, tenses } ; construit au premier appel uniquement. */
+function getEntryIndex() {
+  if (entryIndex) {
+    return entryIndex;
+  }
+
+  entryIndex = new Map();
+  for (const raw of verbs ?? []) {
+    const lemma = getLemma(raw);
+    const key = normalizeKey(lemma);
+    if (!key || entryIndex.has(key)) {
+      continue;
+    }
+    const tenses = buildTenseIndex(raw);
+    if (tenses.length > 0) {
+      entryIndex.set(key, { lemma, tenses });
+    }
+  }
+  return entryIndex;
 }
 
-function buildSelectionScope(level, mode, poolDefinitions = [], verbGroups = []) {
-  const poolKey = (poolDefinitions ?? [])
+const A1_ALLOWED_VERBS = [...a1Group1Verbs, ...a1Group2Verbs, ...a1Group3Verbs];
+const LEVEL_ALLOWED_VERBS = {
+  A1: A1_ALLOWED_VERBS,
+  A2: A2_ALLOWED_VERBS,
+  B1: B1_ALLOWED_VERBS,
+  B2: B2_ALLOWED_VERBS,
+  C1: C1_ALLOWED_VERBS
+};
+
+// Niveaux cumulatifs : chaque niveau reprend les verbes des niveaux précédents
+// (un élève B1 conjugue aussi « être » ou « aller » aux temps du B1).
+const CUMULATIVE_ALLOWED_VERBS = (() => {
+  const result = {};
+  const accumulated = [];
+  for (const level of Object.keys(LEVEL_RULES)) {
+    accumulated.push(...(LEVEL_ALLOWED_VERBS[level] ?? []));
+    result[level] = [...new Set(accumulated)];
+  }
+  return result;
+})();
+
+function getAllowedLemmasForLevel(level) {
+  const levelLemmas = CUMULATIVE_ALLOWED_VERBS[level];
+  return Array.isArray(levelLemmas) && levelLemmas.length > 0 ? levelLemmas : GLOBAL_ALLOWED_VERBS;
+}
+
+function poolSignature(poolDefinitions) {
+  return (poolDefinitions ?? [])
     .map((pool) => `${normalizeKey(pool?.mood)}::${normalizeKey(pool?.tense)}`)
     .sort()
     .join('|');
-  const groupKey = [...(verbGroups ?? [])].sort().join('|');
-  return `${level}::${mode}::${poolKey}::${groupKey}`;
+}
+
+const MAX_CACHED_CANDIDATE_SETS = 64;
+const candidateCache = new Map();
+
+function buildCandidates(poolDefinitions, allowedLemmas, verbGroups) {
+  const index = getEntryIndex();
+  const poolKeys = new Set(poolDefinitions.map((pool) => `${normalizeKey(pool?.mood)}::${normalizeKey(pool?.tense)}`));
+  const groupSet = new Set(verbGroups);
+  const seenVariants = new Set();
+  const candidates = [];
+
+  for (const lemma of allowedLemmas) {
+    const variant = resolveVariant(lemma);
+    if (!variant || seenVariants.has(variant.variantKey)) {
+      continue;
+    }
+    seenVariants.add(variant.variantKey);
+
+    const entry = index.get(variant.key);
+    if (!entry) {
+      continue;
+    }
+
+    if (groupSet.size > 0 && !groupSet.has(getVariantGroup(variant, entry.lemma))) {
+      continue;
+    }
+
+    const displayLemma = getDisplayLemma(variant, entry.lemma);
+
+    for (const tense of entry.tenses) {
+      if (!poolKeys.has(`${tense.mood}::${tense.tense}`)) {
+        continue;
+      }
+
+      const allowedPersonIndexes = getAllowedPersonIndexes(variant, tense.mood, tense.forms.length);
+      const baseParticiple = variant.info?.participePasse || tense.forms[0];
+
+      for (let personIndex = 0; personIndex < tense.forms.length; personIndex += 1) {
+        if (allowedPersonIndexes && !allowedPersonIndexes.has(personIndex)) {
+          continue;
+        }
+
+        candidates.push({
+          lemma: entry.lemma,
+          displayLemma,
+          variant,
+          mood: tense.mood,
+          tense: tense.tense,
+          moodRaw: tense.moodRaw,
+          tenseRaw: tense.tenseRaw,
+          personIndex,
+          personLabel: tense.personLabels[personIndex],
+          expected: tense.forms[personIndex],
+          baseParticiple
+        });
+      }
+    }
+  }
+
+  return candidates;
+}
+
+// Clé courte et stable par liste de verbes, pour ne pas sérialiser ~600 lemmes à chaque question.
+const lemmaListKeys = new WeakMap();
+let lemmaListCounter = 0;
+
+function getLemmaListKey(allowedLemmas) {
+  let key = lemmaListKeys.get(allowedLemmas);
+  if (!key) {
+    lemmaListCounter += 1;
+    key = `list${lemmaListCounter}`;
+    lemmaListKeys.set(allowedLemmas, key);
+  }
+  return key;
+}
+
+function getCandidates(poolDefinitions, allowedLemmas, verbGroups) {
+  const cacheKey = `${poolSignature(poolDefinitions)}#${getLemmaListKey(allowedLemmas)}#${[...verbGroups].sort().join('|')}`;
+  let candidates = candidateCache.get(cacheKey);
+
+  if (!candidates) {
+    candidates = buildCandidates(poolDefinitions, allowedLemmas, verbGroups);
+    if (candidateCache.size >= MAX_CACHED_CANDIDATE_SETS) {
+      candidateCache.delete(candidateCache.keys().next().value);
+    }
+    candidateCache.set(cacheKey, candidates);
+  }
+
+  return candidates;
 }
 
 function pickRandomItem(items, randomFn) {
@@ -591,68 +610,41 @@ function pickRandomItem(items, randomFn) {
 }
 
 function pickQuestion(poolDefinitions, options = {}) {
-  const entries = getEntries();
-  if (!Array.isArray(poolDefinitions) || poolDefinitions.length === 0 || entries.length === 0) {
+  if (!Array.isArray(poolDefinitions) || poolDefinitions.length === 0) {
     return null;
   }
 
-  const allowedSet = new Set((options.allowedLemmas ?? []).map((lemma) => normalizeLemma(lemma)));
-  const selectedVerbGroups = normalizeSelectedVerbGroups(options.verbGroups);
-  const selectedGroupSet = new Set(selectedVerbGroups);
-  const useGroupFilter = selectedGroupSet.size > 0;
-  const useAllowedSet = allowedSet.size > 0;
-
-  const eligible = [];
-
-  for (const verb of entries) {
-    const normalizedLemma = normalizeLemma(verb.lemma);
-    if (useAllowedSet && !allowedSet.has(normalizedLemma)) {
-      continue;
-    }
-
-    if (useGroupFilter && !selectedGroupSet.has(getConfiguredVerbGroup(verb.lemma))) {
-      continue;
-    }
-
-    for (const tense of verb.tenses) {
-      const match = poolDefinitions.some((pool) => tense.mood === normalizeKey(pool.mood) && tense.tense === normalizeKey(pool.tense));
-      if (!match) {
-        continue;
-      }
-
-      const allowedPersonIndexes = getAllowedPersonIndexes(verb.lemma, tense.mood, tense.forms.length);
-
-      for (let personIndex = 0; personIndex < tense.forms.length; personIndex += 1) {
-        if (allowedPersonIndexes && !allowedPersonIndexes.has(personIndex)) {
-          continue;
-        }
-
-        const candidate = {
-          lemma: verb.lemma,
-          mood: tense.mood,
-          tense: tense.tense,
-          moodRaw: tense.moodRaw,
-          tenseRaw: tense.tenseRaw,
-          personIndex,
-          personLabel: tense.personLabels[personIndex],
-          expected: tense.forms[personIndex]
-        };
-        eligible.push(candidate);
-      }
-    }
-  }
-
+  const eligible = getCandidates(poolDefinitions, options.allowedLemmas ?? [], normalizeSelectedVerbGroups(options.verbGroups));
   if (eligible.length === 0) {
     return null;
   }
 
-  const recentLemmas = new Set((options.recentLemmas ?? []).map((lemma) => normalizeLemma(lemma)));
-  const diversified = recentLemmas.size > 0
-    ? eligible.filter((candidate) => !recentLemmas.has(normalizeLemma(candidate.lemma)))
-    : eligible;
-  const source = diversified.length > 0 ? diversified : eligible;
+  const recentLemmas = new Set(options.recentLemmas ?? []);
+  if (recentLemmas.size === 0) {
+    return pickRandomItem(eligible, options.random);
+  }
 
-  return pickRandomItem(source, options.random);
+  // Tirage avec relance (évite de filtrer des dizaines de milliers de candidats à chaque question).
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const candidate = pickRandomItem(eligible, options.random);
+    if (!recentLemmas.has(candidate.variant.variantKey)) {
+      return candidate;
+    }
+  }
+
+  const diversified = eligible.filter((candidate) => !recentLemmas.has(candidate.variant.variantKey));
+  return pickRandomItem(diversified.length > 0 ? diversified : eligible, options.random);
+}
+
+// ---------------------------------------------------------------------------
+// API publique
+// ---------------------------------------------------------------------------
+
+let questionCounter = 0;
+
+function createQuestionId() {
+  questionCounter += 1;
+  return `q-${Date.now().toString(36)}-${questionCounter}`;
 }
 
 export function getLevelRules() {
@@ -671,35 +663,37 @@ export function createQuestion(level, mode, options = {}) {
     ? options.poolDefinitions
     : LEVEL_RULES[safeLevel].pools;
   const selectedVerbGroups = normalizeSelectedVerbGroups(options.verbGroups);
-  const scopeKey = buildSelectionScope(safeLevel, safeMode, configuredPool, selectedVerbGroups);
+  const allowedLemmas = Array.isArray(options.allowedLemmas) && options.allowedLemmas.length > 0
+    ? options.allowedLemmas
+    : getAllowedLemmasForLevel(safeLevel);
+  const scopeKey = `${safeLevel}::${safeMode}::${poolSignature(configuredPool)}::${[...selectedVerbGroups].sort().join('|')}`;
   const recentForScope = recentLemmaByScope.get(scopeKey) ?? [];
 
-  const pickOptions = {
-    allowedLemmas: getAllowedLemmasForLevel(safeLevel),
+  const selected = pickQuestion(configuredPool, {
+    allowedLemmas,
     verbGroups: selectedVerbGroups,
-    recentLemmas: recentForScope
-  };
-
-  const selected = pickQuestion(configuredPool, { ...pickOptions, ...options });
+    recentLemmas: options.recentLemmas ?? recentForScope,
+    random: options.random
+  });
   if (!selected) {
     return null;
   }
 
-  const normalizedSelectedLemma = normalizeLemma(selected.lemma);
-  const updatedRecent = [normalizedSelectedLemma, ...recentForScope.filter((lemma) => lemma !== normalizedSelectedLemma)]
-    .slice(0, MAX_RECENT_LEMMAS);
-  recentLemmaByScope.set(scopeKey, updatedRecent);
+  const variantKey = selected.variant.variantKey;
+  recentLemmaByScope.set(
+    scopeKey,
+    [variantKey, ...recentForScope.filter((key) => key !== variantKey)].slice(0, MAX_RECENT_LEMMAS)
+  );
 
   const modeQuestion = buildQuestionByMode(safeMode, selected);
-  const questionId = crypto.randomUUID();
+  const questionId = createQuestionId();
 
   questionStore.set(questionId, {
     createdAt: Date.now(),
     expected: modeQuestion.acceptedAnswers ?? modeQuestion.expected,
     displayExpected: modeQuestion.expected,
     level: safeLevel,
-    mode: safeMode,
-    matchStrategy: modeQuestion.matchStrategy
+    mode: safeMode
   });
 
   return {
@@ -707,7 +701,7 @@ export function createQuestion(level, mode, options = {}) {
     level: safeLevel,
     mode: safeMode,
     lemma: selected.lemma,
-    displayLemma: modeQuestion.details?.displayLemma ?? selected.lemma,
+    displayLemma: selected.displayLemma,
     mood: selected.moodRaw,
     tense: selected.tenseRaw,
     person: selected.personLabel,
@@ -727,7 +721,7 @@ export function checkAnswer(questionId, answer) {
 
   questionStore.delete(questionId);
   return {
-    correct: isAnswerCorrect(snapshot.expected, answer, snapshot.matchStrategy),
+    correct: isAnswerCorrect(snapshot.expected, answer),
     expected: snapshot.displayExpected ?? (Array.isArray(snapshot.expected) ? snapshot.expected[0] : snapshot.expected),
     answer: typeof answer === 'string' ? answer : '',
     level: snapshot.level,

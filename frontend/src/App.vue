@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { createQuestion, checkAnswer, computeProgression, getLevelRules, getGameModes } from "./services/quizEngine";
 import { VERB_GROUP_CHOICES } from "./config/verbGroups";
 import { playFinalWhistle, playTickSound, primeAudio } from "./services/timerAudio";
+import { elidesBefore } from "./services/elision";
 import { TOTAL_GAMES, VERBS_PER_GAME, clampGameNumber, createDefaultJourneyProgress, getGameState, getNextGameNumber, getJourneyBoardSize, getJourneyCellLayout } from "./config/journey";
 
 const currentLevel = ref("A1");
@@ -200,10 +201,9 @@ function startsWithElisionVowel(answer) {
     .replace(/^[^a-z]*/, "");
 
   const firstWord = cleaned.split(/\s+/)[0] ?? "";
-  const firstChar = firstWord[0] ?? "";
 
-  // Explicit rule requested: A, E, I, O, U, É (normalized to e).
-  return /[aeiou]/.test(firstChar);
+  // Voyelle ou h muet (« j'habite », mais « je hais »).
+  return elidesBefore(firstWord);
 }
 
 function formatPersonPrompt(person, mood, expectedAnswer = "") {
